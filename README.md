@@ -16,19 +16,13 @@ If you find this integration useful, consider supporting development:
 
 ---
 
-## 2026.11.16b2 – Workflow security fixes
+## 2026.12.04 – Smart Feeder schedules
 
-- Restrict HACS, Hassfest, Ruff, and Prettier workflow tokens to read-only repository contents.
-- Includes the Smart Feeder schedule support from `2026.11.16b1`.
-
----
-
-## 2026.11.16b1 – Smart Feeder schedule testing
-
-- Add the `omlet_smart_coop.update_feeder_schedule` action for mode, schedule slots 1–4, and light thresholds.
-- Add eight diagnostic sensors for feeder slot open/close times.
-- Validate every supplied setting before changing any device, and report failed updates to calling automations.
-- Feeder configuration changes apply at the next device check-in.
+- Use `omlet_smart_coop.update_feeder_schedule` to change the Smart Feeder mode, opening and closing times for slots 1–4, and light thresholds. Only supplied fields are changed.
+- Eight diagnostic sensors show the configured opening and closing times for slots 1–4.
+- Invalid settings are rejected before any devices are updated. Update failures are reported to the calling automation.
+- Schedule updates and manual cover commands take effect at the feeder’s next check-in; they do not wake the feeder immediately.
+- HACS, Hassfest, Ruff, and Prettier workflows now use read-only repository permissions.
 
 Thanks to [@king-jam](https://github.com/king-jam) for [PR #22](https://github.com/krozgrov/ha-omlet-integration/pull/22) and testing with real hardware.
 
