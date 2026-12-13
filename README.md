@@ -16,6 +16,14 @@ If you find this integration useful, consider supporting development:
 
 ---
 
+## 2026.12.13b1 – Webhook acknowledgments (beta)
+
+- The receiver returns an empty HTTP 200 even when it ignores a delivery. Only valid requests schedule a refresh.
+- Nested events use the outer JSON token first. Debug logs show when a request arrives and how long the handler takes to prepare its response.
+- Keep polling enabled during testing. A connection failure before delivery can still pause a webhook.
+
+---
+
 ## 2026.12.04 – Smart Feeder schedules
 
 - Use `omlet_smart_coop.update_feeder_schedule` to change the Smart Feeder mode, opening and closing times for slots 1–4, and light thresholds. Only supplied fields are changed.
@@ -183,10 +191,24 @@ Omlet's servers. Local-only URLs such as `/api/webhook/...`, `localhost`,
 `.local` hostnames, or private LAN IP addresses will fail from Omlet even if
 they work inside your home network.
 
-If you configure a `webhook_token`, this integration validates it strictly and
-rejects webhooks with a missing or mismatched token. Leave the token blank while
-troubleshooting reachability problems, or make sure the exact same token is set
-in the Omlet Developer Portal.
+### Webhook delivery and troubleshooting
+
+The receiver returns an empty HTTP 200 for both accepted and ignored requests.
+This prevents a token mismatch or malformed message from triggering delivery
+retries solely because of the HTTP status. A successful delivery in the portal
+does not confirm that Home Assistant updated an entity.
+
+Set the same `webhook_token` in both places. For nested Omlet events, the
+outer JSON token takes precedence over HTTP headers. Missing or incorrect
+credentials when a token is configured, unreadable bodies, and invalid JSON
+are ignored without refreshing devices.
+
+Enable debug logging and look for `Received Omlet webhook`, then
+`Accepted Omlet webhook` and `Scheduled Omlet webhook refresh`. Check
+`Finished fetching OmletDataCoordinator` for the background refresh result.
+A rejected token generates a warning. If there is no receipt log with debugging
+enabled, save the portal error and timestamp before re-enabling delivery.
+Keep polling enabled to recover device state after missed events or outages.
 
 Modes:
 

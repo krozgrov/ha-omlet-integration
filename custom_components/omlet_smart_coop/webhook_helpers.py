@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 import logging
 import secrets
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -93,6 +94,13 @@ def get_provided_webhook_token_details(
     headers = getattr(request, "headers", {}) or {}
     query = getattr(request, "query", {}) or {}
 
+    # Omlet sends its credential alongside the event. A proxy may supply
+    # an unrelated Authorization header on the same request.
+    if isinstance(payload, dict) and isinstance(payload.get("payload"), dict):
+        body_token = _normalize_token(payload.get("token"))
+        if body_token:
+            return WebhookTokenDetails(token=body_token, source="payload:token")
+
     auth_header = _get_mapping_value(headers, "Authorization")
     if auth_header:
         auth_value = str(auth_header).strip()
@@ -156,19 +164,14 @@ def webhook_id_suffix(webhook_id: str | None) -> str:
     return webhook_id[-6:]
 
 
-def _make_response(
-    response_factory: Callable[..., Any] | None,
-    *,
-    status: int = 200,
-    text: str = "ok",
-) -> Any:
-    """Create an aiohttp response, allowing tests to inject a tiny stand-in."""
+def _acknowledge(response_factory: Callable[..., Any] | None) -> Any:
+    """Acknowledge delivery independently of authorization and refresh success."""
     if response_factory is not None:
-        return response_factory(status=status, text=text)
+        return response_factory(status=200, text="")
 
     from aiohttp.web import Response
 
-    return Response(status=status, text=text)
+    return Response(status=200)
 
 
 def create_omlet_webhook_handler(
@@ -182,20 +185,28 @@ def create_omlet_webhook_handler(
     log = logger or _LOGGER
 
     async def _handle_webhook(hass: HomeAssistant, webhook_id_recv: str, request: Request):
-        payload: Any = None
         token_details = WebhookTokenDetails(token=None, source=None)
         hook_suffix = webhook_id_suffix(webhook_id_recv)
+        started = monotonic()
+        log.debug("Received Omlet webhook %s before body read", hook_suffix)
 
         try:
-            try:
-                payload = await request.json()
-            except Exception as err:
-                log.debug(
-                    "Omlet webhook %s received non-JSON payload; accepting for refresh: %s",
-                    hook_suffix,
-                    type(err).__name__,
-                )
+            payload = await request.json()
+        except Exception as err:
+            log.warning(
+                "Ignoring Omlet webhook %s: body read or JSON decoding failed "
+                "after %.1f ms (%s)",
+                hook_suffix,
+                (monotonic() - started) * 1000,
+                type(err).__name__,
+            )
+            return _acknowledge(response_factory)
 
+        if not isinstance(payload, dict):
+            log.debug("Ignoring Omlet webhook %s: expected a JSON object", hook_suffix)
+            return _acknowledge(response_factory)
+
+        try:
             payload_shape = get_webhook_payload_shape(payload)
             expected = get_expected_webhook_token(entry)
             if expected:
@@ -208,11 +219,7 @@ def create_omlet_webhook_handler(
                         payload_shape,
                         token_details.source or "missing",
                     )
-                    return _make_response(
-                        response_factory,
-                        status=401,
-                        text="invalid token",
-                    )
+                    return _acknowledge(response_factory)
 
             event = extract_webhook_event(payload)
             log.debug(
@@ -228,32 +235,36 @@ def create_omlet_webhook_handler(
             )
         except Exception:
             log.exception(
-                "Error validating Omlet webhook %s; accepting request to avoid retries",
+                "Error validating Omlet webhook %s; ignoring event",
                 hook_suffix,
             )
-            return _make_response(response_factory, text="ok")
+            return _acknowledge(response_factory)
 
         if coordinator is None:
             log.warning(
                 "Accepted Omlet webhook %s but no coordinator is loaded; skipping refresh",
                 hook_suffix,
             )
-            return _make_response(response_factory, text="ok")
+            return _acknowledge(response_factory)
 
         refresh_task = None
         try:
             refresh_task = coordinator.async_request_refresh()
             hass.async_create_task(refresh_task)
-            log.debug("Scheduled Omlet webhook refresh for webhook %s", hook_suffix)
+            log.debug(
+                "Scheduled Omlet webhook refresh for webhook %s; "
+                "returning HTTP 200 after %.1f ms",
+                hook_suffix, (monotonic() - started) * 1000,
+            )
         except Exception as err:
             if hasattr(refresh_task, "close"):
                 refresh_task.close()
-            log.debug(
+            log.warning(
                 "Failed to schedule Omlet webhook refresh for webhook %s: %r",
                 hook_suffix,
                 err,
             )
-        return _make_response(response_factory, text="ok")
+        return _acknowledge(response_factory)
 
     return _handle_webhook
 
@@ -432,10 +443,9 @@ def register_omlet_webhook(
 
     url_info = build_webhook_url_info(hass, webhook_id)
     _LOGGER.info(
-        "Omlet Smart Coop webhook enabled from %s (id suffix=%s). URL: %s",
+        "Omlet Smart Coop webhook enabled from %s (id suffix=%s)",
         source,
         webhook_id_suffix(webhook_id),
-        url_info.url,
     )
     if url_info.warning:
         _LOGGER.warning(

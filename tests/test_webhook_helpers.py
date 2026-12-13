@@ -177,7 +177,8 @@ class WebhookHandlerTests(unittest.IsolatedAsyncioTestCase):
             FakeRequest({"token": "wrong"}),
         )
 
-        self.assertEqual(response.status, 401)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.text, "")
         self.assertEqual(coordinator.refreshes, 0)
         self.assertEqual(hass.tasks, [])
 
@@ -202,26 +203,77 @@ class WebhookHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(coordinator.refreshes, 1)
 
-    async def test_non_json_payload_is_controlled_response(self):
-        entry = SimpleNamespace(options={})
-        coordinator = FakeCoordinator()
+    async def test_omlet_envelope_uses_body_token_even_with_proxy_auth(self):
+        for token, header, refreshes in (
+            ("expected", "proxy", 1),
+            ("wrong", "expected", 0),
+        ):
+            with self.subTest(token=token):
+                hass = FakeHass()
+                coordinator = FakeCoordinator()
+                handler = webhook_helpers.create_omlet_webhook_handler(
+                    SimpleNamespace(options={"webhook_token": "expected"}),
+                    coordinator, response_factory=FakeResponse, logger=NullLogger(),
+                )
+                request = FakeRequest(
+                    {"token": token, "payload": {"parameterName": "Light State"}},
+                    headers={"Authorization": f"Bearer {header}"},
+                )
+                response = await handler(hass, "test-hook", request)
+                await asyncio.gather(*hass.tasks)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.text, "")
+                self.assertEqual(coordinator.refreshes, refreshes)
+
+    async def test_interrupted_body_does_not_schedule_refresh(self):
         hass = FakeHass()
         handler = webhook_helpers.create_omlet_webhook_handler(
-            entry,
-            coordinator,
-            response_factory=FakeResponse,
-            logger=NullLogger(),
+            SimpleNamespace(options={}), FakeCoordinator(),
+            response_factory=FakeResponse, logger=NullLogger(),
         )
-
         response = await handler(
-            hass,
-            "0123456789abcdef",
-            FakeRequest(json_error=ValueError("not json")),
+            hass, "test-hook", FakeRequest(json_error=ConnectionResetError())
         )
-        await asyncio.gather(*hass.tasks)
-
         self.assertEqual(response.status, 200)
-        self.assertEqual(coordinator.refreshes, 1)
+        self.assertEqual(response.text, "")
+        self.assertFalse(hass.tasks)
+
+    async def test_ignored_deliveries_acknowledged_without_refresh(self):
+        for options, request in (
+            ({}, FakeRequest(json_error=ValueError("not json"))),
+            ({}, FakeRequest([])),
+            ({"webhook_token": "expected"}, FakeRequest({"payload": {}})),
+        ):
+            with self.subTest(options=options, request=request):
+                hass = FakeHass()
+                handler = webhook_helpers.create_omlet_webhook_handler(
+                    SimpleNamespace(options=options), FakeCoordinator(),
+                    response_factory=FakeResponse, logger=NullLogger(),
+                )
+                response = await handler(hass, "test-hook", request)
+                self.assertEqual((response.status, response.text), (200, ""))
+                self.assertFalse(hass.tasks)
+
+    async def test_acknowledgment_does_not_wait_for_refresh(self):
+        release = asyncio.Event()
+        hass = FakeHass()
+        handler = webhook_helpers.create_omlet_webhook_handler(
+            SimpleNamespace(options={"webhook_token": "expected"}),
+            SimpleNamespace(async_request_refresh=release.wait),
+            response_factory=FakeResponse, logger=NullLogger(),
+        )
+        try:
+            response = await asyncio.wait_for(
+                handler(hass, "test-hook", FakeRequest(
+                    {"token": "expected", "payload": {"parameterName": "Light State"}}
+                )), timeout=1,
+            )
+            self.assertEqual((response.status, response.text), (200, ""))
+            self.assertEqual(len(hass.tasks), 1)
+            self.assertFalse(hass.tasks[0].done())
+        finally:
+            release.set()
+            await asyncio.gather(*hass.tasks)
 
 
 class WebhookIdAndUrlTests(unittest.TestCase):
