@@ -6,6 +6,8 @@
 
 An integration for Home Assistant that connects your Omlet Smart Coop devices—including the Smart Automatic Chicken Coop Door, Smart Coop Fan, and Smart No Waste Chicken Feeder—enabling monitoring and control directly from Home Assistant using the official Omlet API.
 
+**Install:** Search for **Omlet Smart Coop** in **Settings → Marketplace**, or see the [installation options](#installation).
+
 ---
 
 ## Sponsor
@@ -120,33 +122,31 @@ The Smart No Waste Chicken Feeder exposes:
 
 ---
 
-# **Installation**
+# Installation
 
 ## Prerequisites
 
 1. A working Home Assistant installation.
-2. An Omlet account with an API key (generate in Omlet account settings).
+2. An Omlet account with an API key (generate one in your Omlet account settings).
 
----
+## Home Assistant Marketplace (recommended)
 
-## Manual Installation
+1. In Home Assistant 2026.11 or later, open **Settings → Marketplace** as an administrator.
+2. Search for **Omlet Smart Coop** and open the result.
+3. Select **Install** and confirm. Restart Home Assistant if prompted.
+4. Continue to [Configuration](#configuration) if setup does not open automatically.
 
-1. Download this repository as a ZIP.
-2. Extract into:  
-   `custom_components/omlet_smart_coop`
-3. Restart Home Assistant.
+## HACS
 
----
+If your Home Assistant installation uses HACS, open **HACS**, search for **Omlet Smart Coop**, select the integration, and choose **Download**. Restart Home Assistant, then continue to [Configuration](#configuration).
 
-## HACS Installation
+The integration is in the default catalog. You do not need to add a custom repository.
 
-1. Open **HACS** → **Integrations**.
-2. Click the menu (⋮) → **Custom repositories**.
-3. Add:  
-   `https://github.com/krozgrov/ha-omlet-integration`  
-   Category: **Integration**
-4. Search for **Omlet Smart Coop** and install.
-5. Restart Home Assistant.
+## Manual installation
+
+1. Download the source ZIP from the [latest stable release](https://github.com/krozgrov/ha-omlet-integration/releases/latest).
+2. Extract it and copy the entire `custom_components/omlet_smart_coop` folder into the `custom_components` directory of your Home Assistant configuration.
+3. Restart Home Assistant, then continue to [Configuration](#configuration).
 
 ---
 
