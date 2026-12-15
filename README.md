@@ -18,11 +18,11 @@ If you find this integration useful, consider supporting development:
 
 ---
 
-## 2026.12.13b1 – Webhook acknowledgments (beta)
+## 2026.12.14 – Webhook acknowledgments
 
 - The receiver returns an empty HTTP 200 even when it ignores a delivery. Only valid requests schedule a refresh.
 - Nested events use the outer JSON token first. Debug logs show when a request arrives and how long the handler takes to prepare its response.
-- Keep polling enabled during testing. A connection failure before delivery can still pause a webhook.
+- Keep polling enabled to recover device state after missed deliveries. Connection failures can still pause a webhook.
 
 ---
 
