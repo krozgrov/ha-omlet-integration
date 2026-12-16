@@ -6,6 +6,7 @@ from homeassistant.helpers import entity_component as ec
 from homeassistant.helpers import entity_registry as er
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from .commands import ActionUnavailable, device_command
 from .const import DOMAIN
 import logging
 
@@ -80,6 +81,15 @@ class OmletEntity(CoordinatorEntity):
             "device_serial": data.get("deviceSerial"),
         }
         return {key: value for key, value in attributes.items() if value is not None}
+
+    async def _execute_action(self, action: str) -> None:
+        """Run an advertised door, feeder or light action."""
+        with device_command(self.coordinator, self.current_device_id, action):
+            for item in self._device_data.get("actions") or []:
+                if (item.get("actionValue") or "").lower() == action and item.get("url"):
+                    await self.coordinator.api_client.execute_action(item["url"])
+                    return
+            raise ActionUnavailable
 
     @property
     def current_device_id(self) -> str:

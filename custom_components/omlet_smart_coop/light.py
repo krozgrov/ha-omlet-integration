@@ -63,13 +63,3 @@ class OmletLight(OmletEntity, LightEntity):
         # Turn the light off.
         await self._execute_action("off")
         await self.coordinator.async_request_refresh()
-
-    async def _execute_action(self, action):
-        # Execute an action on the device.
-        device_data = self._device_data
-        action_url = next(
-            (a["url"] for a in device_data.get("actions", []) if a["actionValue"] == action),
-            None,
-        )
-        if action_url:
-            await self.coordinator.api_client.execute_action(action_url)

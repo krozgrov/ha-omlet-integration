@@ -1,11 +1,9 @@
 """Services for the Omlet Smart Coop integration."""
 
 from __future__ import annotations
-import asyncio
 import logging
 import inspect
 from typing import Any
-from aiohttp import ClientError
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -17,8 +15,9 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.service import async_extract_entity_ids
 from homeassistant.util.unit_conversion import TemperatureConverter
 
+from .commands import device_command
 from .coordinator import OmletDataCoordinator
-from .fan_helpers import FAN_SPEED_MAP, schedule_followup_refresh
+from .fan_helpers import FAN_SPEED_MAP, apply_fan_settings, schedule_followup_refresh, send_fan_action
 from .webhook_helpers import (
     build_webhook_url_info,
     format_webhook_url_message,
@@ -153,32 +152,6 @@ async def _resolve_targets(
     if not results:
         _LOGGER.error("No matching Omlet devices found. Service call data: %s", call.data)
     return results
-
-
-async def _fan_patch_and_refresh(
-    hass: HomeAssistant,
-    coordinator: OmletDataCoordinator,
-    device_id: str,
-    fan_patch: dict[str, Any],
-    *,
-    apply_immediately: bool = False,
-) -> None:
-    """Patch fan configuration and refresh. Optionally cycle off/on to apply immediately."""
-    await coordinator.api_client.patch_device_configuration(device_id, {"fan": fan_patch})
-
-    if apply_immediately:
-        device_data = coordinator.data.get(device_id, {}) or {}
-        state = ((device_data.get("state") or {}).get("fan") or {}).get("state") or ""
-        if str(state).lower() in {"on", "onpending", "boost", "boostpending", "offpending"}:
-            try:
-                await coordinator.api_client.execute_action(f"device/{device_id}/action/off")
-                await asyncio.sleep(0.5)
-                await coordinator.api_client.execute_action(f"device/{device_id}/action/on")
-            except Exception as err:
-                _LOGGER.debug("Fan apply_immediately cycle failed for %s: %r", device_id, err)
-
-    await coordinator.async_request_refresh()
-    schedule_followup_refresh(hass, coordinator, (1.5, 5.0))
 
 
 async def get_integration_device_ids(
@@ -435,526 +408,329 @@ async def async_register_services(
         except Exception as err:
             _LOGGER.error("Failed to regenerate webhook ID: %s", err)
 
-    async def handle_open_door(call: ServiceCall) -> None:
-        """Handle the open door service call."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-
-            for coord, integration_device_ids in targets:
-                for device_id in integration_device_ids:
-                    try:
-                        await coord.api_client.execute_action(
-                            f"device/{device_id}/action/open"
-                        )
-                        _LOGGER.info(
-                            "Successfully opened door for device: %s",
-                            coord.devices[device_id]["name"],
-                        )
-                    except Exception as err:
-                        _LOGGER.error(
-                            "Failed to open door for device %s: %s", device_id, err
-                        )
-
-                await coord.async_request_refresh()
-
-        except ClientError as err:
-            _LOGGER.error("API error while opening door: %s", err)
-        except Exception as err:
-            _LOGGER.error("Failed to process open door command: %s", err)
-
-    async def handle_close_door(call: ServiceCall) -> None:
-        """Handle the close door service call."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-
-            for coord, integration_device_ids in targets:
-                for device_id in integration_device_ids:
-                    try:
-                        await coord.api_client.execute_action(
-                            f"device/{device_id}/action/close"
-                        )
-                        _LOGGER.info(
-                            "Successfully closed door for device: %s",
-                            coord.devices[device_id]["name"],
-                        )
-                    except Exception as err:
-                        _LOGGER.error(
-                            "Failed to close door for device %s: %s", device_id, err
-                        )
-
-                await coord.async_request_refresh()
-
-        except ClientError as err:
-            _LOGGER.error("API error while closing door: %s", err)
-        except Exception as err:
-            _LOGGER.error("Failed to process close door command: %s", err)
-
-    async def handle_restart_device(call: ServiceCall) -> None:
-        """Handle the restart device service call."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-
-            for coord, integration_device_ids in targets:
-                for device_id in integration_device_ids:
-                    try:
-                        device_data = coord.data.get(device_id, {}) or {}
-                        actions = device_data.get("actions", []) or []
-                        action_url = next(
-                            (
-                                action.get("url")
-                                for action in actions
-                                if (action.get("actionValue") or "").lower() == "restart"
-                            ),
-                            None,
-                        )
-                        await coord.api_client.execute_action(
-                            action_url or f"device/{device_id}/action/restart"
-                        )
-                        _LOGGER.info(
-                            "Successfully restarted device: %s",
-                            coord.devices[device_id]["name"],
-                        )
-                    except Exception as err:
-                        _LOGGER.error(
-                            "Failed to restart device %s: %s", device_id, err
-                        )
-
-                await coord.async_request_refresh()
-
-        except ClientError as err:
-            _LOGGER.error("API error while restarting device: %s", err)
-        except Exception as err:
-            _LOGGER.error("Failed to process restart device command: %s", err)
-
-    async def _fan_action_and_refresh(
-        coord: OmletDataCoordinator, device_id: str, action: str
-    ) -> None:
-        """Execute a fan action (on/off) and refresh state."""
-        await coord.api_client.execute_action(f"device/{device_id}/action/{action}")
-        await coord.async_request_refresh()
-        schedule_followup_refresh(hass, coord, (1.5, 5.0))
-
-    async def handle_turn_fan_on(call: ServiceCall) -> None:
-        """Turn fan on immediately."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-            force_manual = _bool_with_default(call.data.get("force_manual"), True)
-            for coord, ids in targets:
-                for device_id in ids:
-                    if force_manual:
-                        try:
-                            await coord.api_client.patch_device_configuration(
-                                device_id, {"fan": {"mode": "manual"}}
-                            )
-                        except Exception:
-                            # Still attempt turn on even if mode patch fails
-                            pass
-                    await _fan_action_and_refresh(coord, device_id, "on")
-        except Exception as err:
-            _LOGGER.error("Failed to turn fan on: %s", err)
-
-    async def handle_turn_fan_off(call: ServiceCall) -> None:
-        """Turn fan off immediately; optionally force manual mode first."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-            force_manual = _bool_with_default(call.data.get("force_manual"), True)
-            for coord, ids in targets:
-                for device_id in ids:
-                    if force_manual:
-                        try:
-                            await coord.api_client.patch_device_configuration(
-                                device_id, {"fan": {"mode": "manual"}}
-                            )
-                            # Give Omlet a moment to apply mode changes before turning off.
-                            await asyncio.sleep(0.5)
-                        except Exception:
-                            pass
-                    await _fan_action_and_refresh(coord, device_id, "off")
-        except Exception as err:
-            _LOGGER.error("Failed to turn fan off: %s", err)
-
-    async def handle_update_overnight_sleep(call: ServiceCall) -> None:
-        """Handle updating overnight sleep schedule."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-
-            # Get configuration parameters
-            poll_mode = (
-                call.data.get(ATTR_POLL_MODE, POLL_MODE_POWER_SAVINGS).strip().lower()
-            )
-            if poll_mode == POLL_MODE_RESPONSIVE:
-                poll_freq = POLL_FREQ_RESPONSIVE
-            elif poll_mode == POLL_MODE_POWER_SAVINGS:
-                poll_freq = POLL_FREQ_POWER_SAVINGS
-            elif poll_mode == POLL_MODE_NOTIFICATIONS_ONLY:
-                poll_freq = POLL_FREQ_NOTIFICATIONS_ONLY
-            else:
-                poll_mode = POLL_MODE_POWER_SAVINGS
-                poll_freq = POLL_FREQ_POWER_SAVINGS
-                _LOGGER.warning(
-                    "Invalid poll mode provided: %s. Defaulting to power savings.",
-                    poll_mode,
-                )
-
-            # Process time settings
-            start_time = call.data.get(ATTR_START_TIME, "23:00")
-            end_time = call.data.get(ATTR_END_TIME, "05:00")
-
-            if not isinstance(start_time, str):
-                start_time = start_time.strftime("%H:%M")
-            else:
-                start_time_parts = start_time.split(":")
-                start_time = (
-                    f"{start_time_parts[0]:0>2}:{start_time_parts[1]:0>2}"
-                    if len(start_time_parts) >= 2
-                    else "23:00"
-                )
-
-            if not isinstance(end_time, str):
-                end_time = end_time.strftime("%H:%M")
-            else:
-                end_time_parts = end_time.split(":")
-                end_time = (
-                    f"{end_time_parts[0]:0>2}:{end_time_parts[1]:0>2}"
-                    if len(end_time_parts) >= 2
-                    else "05:00"
-                )
-
-            updated_config = {
-                "general": {
-                    "updateFrequency": 86400,
-                    "overnightSleepEnable": call.data.get(ATTR_ENABLED, True),
-                    "overnightSleepStart": start_time,
-                    "overnightSleepEnd": end_time,
-                    "pollFreq": poll_freq,
-                    "statusUpdatePeriod": 21600,
-                }
-            }
-
-            for coord, integration_device_ids in targets:
-                for device_id in integration_device_ids:
-                    try:
-                        await coord.api_client.patch_device_configuration(
-                            device_id, updated_config
-                        )
-                        _LOGGER.info(
-                            "Successfully updated overnight sleep for device %s with start: %s, end: %s",
-                            coord.devices[device_id]["name"],
-                            start_time,
-                            end_time,
-                        )
-                    except Exception as err:
-                        _LOGGER.error(
-                            "Failed to update overnight sleep for device %s: %s",
-                            device_id,
-                            err,
-                        )
-
-                await coord.async_request_refresh()
-
-        except Exception as err:
-            _LOGGER.error("Failed to update overnight sleep: %s", err)
-
-    async def handle_update_door_schedule(call: ServiceCall) -> None:
-        """Handle updating door schedule."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-
-            # Validate door mode
-            door_mode = call.data[ATTR_DOOR_MODE]
-            if door_mode not in VALID_DOOR_MODES:
-                _LOGGER.error(
-                    "Invalid door mode '%s'. Valid modes are: %s",
-                    door_mode,
-                    ", ".join(VALID_DOOR_MODES),
-                )
-                return
-
-            for coord, integration_device_ids in targets:
-                for device_id in integration_device_ids:
-                    try:
-                        # Get current configuration for this device
-                        current_config = await coord.api_client.get_device_configuration(device_id)
-                        door_config = current_config.get("door", {})
-
-                        # Apply door mode settings
-                        door_config["openMode"] = door_mode
-                        door_config["closeMode"] = door_mode
-
-                        # Handle time settings if mode is "time"
-                        if door_mode == "time":
-                            if ATTR_OPEN_TIME in call.data:
-                                open_time = call.data[ATTR_OPEN_TIME]
-                                if not isinstance(open_time, str):
-                                    open_time = open_time.strftime("%H:%M")
-                                else:
-                                    open_time_parts = open_time.split(":")
-                                    open_time = (
-                                        f"{open_time_parts[0]:0>2}:{open_time_parts[1]:0>2}"
-                                        if len(open_time_parts) >= 2
-                                        else "00:00"
-                                    )
-                                door_config["openTime"] = open_time
-
-                            if ATTR_CLOSE_TIME in call.data:
-                                close_time = call.data[ATTR_CLOSE_TIME]
-                                if not isinstance(close_time, str):
-                                    close_time = close_time.strftime("%H:%M")
-                                else:
-                                    close_time_parts = close_time.split(":")
-                                    close_time = (
-                                        f"{close_time_parts[0]:0>2}:{close_time_parts[1]:0>2}"
-                                        if len(close_time_parts) >= 2
-                                        else "00:00"
-                                    )
-                                door_config["closeTime"] = close_time
-
-                        # Handle light settings if mode is "light"
-                        elif door_mode == "light":
-                            field_mapping = {
-                                "open_light_level": "openLightLevel",
-                                "close_light_level": "closeLightLevel",
-                                "open_delay": "openDelay",
-                                "close_delay": "closeDelay",
-                            }
-
-                            for service_field, api_field in field_mapping.items():
-                                if service_field in call.data:
-                                    door_config[api_field] = call.data[service_field]
-
-                        # Update configuration for this device
-                        response_data = await coord.api_client.patch_device_configuration(
-                            device_id, {"door": door_config}
-                        )
-
-                        if response_data:
-                            _LOGGER.debug(
-                                "Door schedule update response for device %s: %s",
-                                coord.devices[device_id]["name"],
-                                response_data,
-                            )
-
-                        _LOGGER.info(
-                            "Successfully updated door schedule for device: %s",
-                            coord.devices[device_id]["name"],
-                        )
-
-                    except Exception as err:
-                        _LOGGER.error(
-                            "Failed to update door schedule for device %s: %s",
-                            device_id,
-                            err,
-                        )
-
-                await coord.async_request_refresh()
-
-        except ClientError as err:
-            _LOGGER.error("API error while updating door schedule: %s", err)
-        except Exception as err:
-            _LOGGER.error("Failed to update door schedule: %s", err)
-
-    async def handle_update_feeder_schedule(call: ServiceCall) -> None:
-        """Update every target and report any failures to the caller."""
-        feeder_patch = _feeder_schedule_patch(call.data)
+    async def _run_commands(call, action, operation, *, fan_refresh=False):
+        """Attempt every target and report failures after refreshing each account."""
         targets = await _targets(call)
         if not targets:
-            return
+            raise ServiceValidationError("No matching Omlet devices found")
 
-        failures: list[str] = []
-        first_error: Exception | None = None
-        for coord, integration_device_ids in targets:
-            for device_id in integration_device_ids:
+        failures = []
+        first_error = None
+        for coord, ids in targets:
+            for device_id in ids:
                 try:
-                    await coord.api_client.patch_device_configuration(
-                        device_id, {"feeder": feeder_patch}
-                    )
-                    _LOGGER.info(
-                        "Updated feeder schedule for %s: %s", device_id, feeder_patch
-                    )
+                    with device_command(coord, device_id, action):
+                        await operation(coord, device_id)
+                except HomeAssistantError as err:
+                    failures.append(str(err))
+                    first_error = first_error or err
                 except Exception as err:
                     failures.append(f"device {device_id}: {err}")
-                    if first_error is None:
-                        first_error = err
+                    first_error = first_error or err
             try:
                 await coord.async_request_refresh()
+                if fan_refresh:
+                    schedule_followup_refresh(hass, coord)
             except Exception as err:
-                failures.append(f"refresh for {', '.join(integration_device_ids)}: {err}")
-                if first_error is None:
-                    first_error = err
+                failures.append(f"refresh for {', '.join(ids)}: {err}")
+                first_error = first_error or err
 
         if failures:
-            raise HomeAssistantError(
-                "Failed to update feeder schedule: " + "; ".join(failures)
-            ) from first_error
+            raise HomeAssistantError("; ".join(failures)) from first_error
+
+    async def handle_door_action(call: ServiceCall) -> None:
+        action = "open" if call.service == SERVICE_OPEN_DOOR else "close"
+
+        async def send(coord, device_id):
+            await coord.api_client.execute_action(f"device/{device_id}/action/{action}")
+
+        await _run_commands(call, action, send)
+
+    async def handle_restart_device(call: ServiceCall) -> None:
+        async def restart(coord, device_id):
+            actions = coord.data.get(device_id, {}).get("actions") or []
+            url = next(
+                (item.get("url") for item in actions
+                 if (item.get("actionValue") or "").lower() == "restart"),
+                None,
+            )
+            await coord.api_client.execute_action(url or f"device/{device_id}/action/restart")
+
+        await _run_commands(call, "restart", restart)
+
+    async def handle_fan_action(call: ServiceCall) -> None:
+        action = "on" if call.service == "turn_fan_on" else "off"
+        force_manual = _bool_with_default(call.data.get("force_manual"), True)
+
+        async def turn_fan(coord, device_id):
+            await send_fan_action(
+                coord, device_id, f"device/{device_id}/action/{action}",
+                force_manual=force_manual, delay=0.5 if action == "off" else 0,
+            )
+
+        await _run_commands(call, call.service, turn_fan, fan_refresh=True)
+
+    async def handle_update_overnight_sleep(call: ServiceCall) -> None:
+        # Get configuration parameters
+        poll_mode = (
+            call.data.get(ATTR_POLL_MODE, POLL_MODE_POWER_SAVINGS).strip().lower()
+        )
+        if poll_mode == POLL_MODE_RESPONSIVE:
+            poll_freq = POLL_FREQ_RESPONSIVE
+        elif poll_mode == POLL_MODE_POWER_SAVINGS:
+            poll_freq = POLL_FREQ_POWER_SAVINGS
+        elif poll_mode == POLL_MODE_NOTIFICATIONS_ONLY:
+            poll_freq = POLL_FREQ_NOTIFICATIONS_ONLY
+        else:
+            poll_mode = POLL_MODE_POWER_SAVINGS
+            poll_freq = POLL_FREQ_POWER_SAVINGS
+            _LOGGER.warning(
+                "Invalid poll mode provided: %s. Defaulting to power savings.",
+                poll_mode,
+            )
+
+        # Process time settings
+        start_time = call.data.get(ATTR_START_TIME, "23:00")
+        end_time = call.data.get(ATTR_END_TIME, "05:00")
+
+        if not isinstance(start_time, str):
+            start_time = start_time.strftime("%H:%M")
+        else:
+            start_time_parts = start_time.split(":")
+            start_time = (
+                f"{start_time_parts[0]:0>2}:{start_time_parts[1]:0>2}"
+                if len(start_time_parts) >= 2
+                else "23:00"
+            )
+
+        if not isinstance(end_time, str):
+            end_time = end_time.strftime("%H:%M")
+        else:
+            end_time_parts = end_time.split(":")
+            end_time = (
+                f"{end_time_parts[0]:0>2}:{end_time_parts[1]:0>2}"
+                if len(end_time_parts) >= 2
+                else "05:00"
+            )
+
+        updated_config = {
+            "general": {
+                "updateFrequency": 86400,
+                "overnightSleepEnable": call.data.get(ATTR_ENABLED, True),
+                "overnightSleepStart": start_time,
+                "overnightSleepEnd": end_time,
+                "pollFreq": poll_freq,
+                "statusUpdatePeriod": 21600,
+            }
+        }
+
+        async def update(coord, device_id):
+            await coord.api_client.patch_device_configuration(device_id, updated_config)
+
+        await _run_commands(call, "update_overnight_sleep", update)
+
+    async def handle_update_door_schedule(call: ServiceCall) -> None:
+        door_mode = call.data.get(ATTR_DOOR_MODE)
+        if door_mode not in VALID_DOOR_MODES:
+            raise ServiceValidationError("Invalid door mode")
+
+        async def update(coord, device_id):
+            # Get current configuration for this device
+            current_config = await coord.api_client.get_device_configuration(device_id)
+            door_config = current_config.get("door", {})
+
+            # Apply door mode settings
+            door_config["openMode"] = door_mode
+            door_config["closeMode"] = door_mode
+
+            # Handle time settings if mode is "time"
+            if door_mode == "time":
+                if ATTR_OPEN_TIME in call.data:
+                    open_time = call.data[ATTR_OPEN_TIME]
+                    if not isinstance(open_time, str):
+                        open_time = open_time.strftime("%H:%M")
+                    else:
+                        open_time_parts = open_time.split(":")
+                        open_time = (
+                            f"{open_time_parts[0]:0>2}:{open_time_parts[1]:0>2}"
+                            if len(open_time_parts) >= 2
+                            else "00:00"
+                        )
+                    door_config["openTime"] = open_time
+
+                if ATTR_CLOSE_TIME in call.data:
+                    close_time = call.data[ATTR_CLOSE_TIME]
+                    if not isinstance(close_time, str):
+                        close_time = close_time.strftime("%H:%M")
+                    else:
+                        close_time_parts = close_time.split(":")
+                        close_time = (
+                            f"{close_time_parts[0]:0>2}:{close_time_parts[1]:0>2}"
+                            if len(close_time_parts) >= 2
+                            else "00:00"
+                        )
+                    door_config["closeTime"] = close_time
+
+            # Handle light settings if mode is "light"
+            elif door_mode == "light":
+                field_mapping = {
+                    "open_light_level": "openLightLevel",
+                    "close_light_level": "closeLightLevel",
+                    "open_delay": "openDelay",
+                    "close_delay": "closeDelay",
+                }
+
+                for service_field, api_field in field_mapping.items():
+                    if service_field in call.data:
+                        door_config[api_field] = call.data[service_field]
+
+            await coord.api_client.patch_device_configuration(device_id, {"door": door_config})
+
+        await _run_commands(call, "update_door_schedule", update)
+
+    async def handle_update_feeder_schedule(call: ServiceCall) -> None:
+        feeder_patch = _feeder_schedule_patch(call.data)
+
+        async def update(coord, device_id):
+            await coord.api_client.patch_device_configuration(device_id, {"feeder": feeder_patch})
+
+        await _run_commands(call, "update_feeder_schedule", update)
 
     async def handle_set_fan_mode(call: ServiceCall) -> None:
-        """Set fan mode (manual/time/thermostatic) and optionally apply mode-specific settings."""
-        try:
-            targets = await _targets(call)
-            if not targets:
-                return
-            mode = (call.data.get("mode") or "").lower()
-            # Omlet uses "temperature" for thermostatic mode; accept legacy "thermostatic" too.
-            if mode == "thermostatic":
-                mode = "temperature"
-            if mode not in {"manual", "time", "temperature"}:
-                _LOGGER.error("Invalid fan mode: %s", mode)
-                return
-            patch: dict[str, Any] = {"mode": mode}
+        mode = (call.data.get("mode") or "").lower()
+        # Omlet uses "temperature" for thermostatic mode; accept legacy "thermostatic" too.
+        if mode == "thermostatic":
+            mode = "temperature"
+        if mode not in {"manual", "time", "temperature"}:
+            raise ServiceValidationError("Invalid fan mode")
+        patch: dict[str, Any] = {"mode": mode}
 
-            # Manual mode: optional manual speed (Low/Medium/High).
-            manual_speed = call.data.get("manual_speed")
-            if mode == "manual" and manual_speed is not None:
-                manual_speed = str(manual_speed).lower()
-                if manual_speed not in FAN_SPEED_MAP:
-                    _LOGGER.error("Invalid manual_speed: %s", manual_speed)
-                    return
-                patch["manualSpeed"] = FAN_SPEED_MAP[manual_speed]
+        # Manual mode: optional manual speed (Low/Medium/High).
+        manual_speed = call.data.get("manual_speed")
+        if mode == "manual" and manual_speed is not None:
+            manual_speed = str(manual_speed).lower()
+            if manual_speed not in FAN_SPEED_MAP:
+                raise ServiceValidationError("Invalid manual speed")
+            patch["manualSpeed"] = FAN_SPEED_MAP[manual_speed]
 
-            # Time mode: optional slot config and/or clear.
-            # Time slot settings are valid regardless of current mode; only set
-            # mode="time" if the caller explicitly chose Time mode.
-            # Clearing is driven by `clear_slot` (new behavior). We still accept
-            # legacy `clear_time_slot` boolean for older calls.
-            clear_slot_sel = call.data.get("clear_slot")
-            clear_requested = bool(clear_slot_sel is not None) or _bool_with_default(
-                call.data.get("clear_time_slot"), False
+        # Time mode: optional slot config and/or clear.
+        # Time slot settings are valid regardless of current mode; only set
+        # mode="time" if the caller explicitly chose Time mode.
+        # Clearing is driven by `clear_slot` (new behavior). We still accept
+        # legacy `clear_time_slot` boolean for older calls.
+        clear_slot_sel = call.data.get("clear_slot")
+        clear_requested = bool(clear_slot_sel is not None) or _bool_with_default(
+            call.data.get("clear_time_slot"), False
+        )
+        on_time = _fmt_time_hhmm(call.data.get("on_time"))
+        off_time = _fmt_time_hhmm(call.data.get("off_time"))
+        time_speed = call.data.get("time_speed")
+        update_requested = bool(on_time or off_time or time_speed is not None)
+        if clear_requested and update_requested:
+            raise ServiceValidationError(
+                "Cannot update time slot while clearing. Use either on_time/off_time/time_speed or clear_slot."
             )
-            on_time = _fmt_time_hhmm(call.data.get("on_time"))
-            off_time = _fmt_time_hhmm(call.data.get("off_time"))
-            time_speed = call.data.get("time_speed")
-            update_requested = bool(on_time or off_time or time_speed is not None)
-            if clear_requested and update_requested:
-                raise ServiceValidationError(
-                    "Cannot update time slot while clearing. Use either on_time/off_time/time_speed or clear_slot."
-                )
-            has_time_fields = bool(clear_requested or on_time or off_time or time_speed is not None)
+        has_time_fields = bool(clear_requested or on_time or off_time or time_speed is not None)
 
-            if has_time_fields:
-                # Updating slot: allow 1-4 (slot 1 is allowed for updates).
-                time_slot = call.data.get("time_slot")
-                # Back-compat: if old field "slot" is provided and NOT clearing, treat it as time_slot.
-                if time_slot is None and call.data.get("slot") is not None and not clear_requested:
-                    time_slot = call.data.get("slot")
+        if has_time_fields:
+            # Updating slot: allow 1-4 (slot 1 is allowed for updates).
+            time_slot = call.data.get("time_slot")
+            # Back-compat: if old field "slot" is provided and NOT clearing, treat it as time_slot.
+            if time_slot is None and call.data.get("slot") is not None and not clear_requested:
+                time_slot = call.data.get("slot")
 
-                if time_slot is not None:
+            if time_slot is not None:
+                try:
+                    slot_i = int(time_slot)
+                except (TypeError, ValueError):
+                    raise ServiceValidationError("Invalid time slot")
+                if slot_i not in (1, 2, 3, 4):
+                    raise ServiceValidationError("Invalid time slot")
+            else:
+                slot_i = 1
+
+            # Back-compat: if old field "slot" is provided and clearing, treat it as clear_slot selector.
+            if clear_slot_sel is None and call.data.get("slot") is not None and clear_requested:
+                clear_slot_sel = call.data.get("slot")
+
+            if on_time:
+                patch[f"timeOn{slot_i}"] = on_time
+            if off_time:
+                patch[f"timeOff{slot_i}"] = off_time
+
+            if time_speed is not None:
+                time_speed = str(time_speed).lower()
+                if time_speed not in FAN_SPEED_MAP:
+                    raise ServiceValidationError("Invalid time speed")
+                patch[f"timeSpeed{slot_i}"] = FAN_SPEED_MAP[time_speed]
+
+            # If the user asked to clear the slot, make sure that wins even if
+            # the service UI sent other fields (it often retains prior values).
+            if clear_requested:
+                if clear_slot_sel is not None:
                     try:
-                        slot_i = int(time_slot)
+                        clear_i = int(clear_slot_sel)
                     except (TypeError, ValueError):
-                        _LOGGER.error("Invalid time_slot value: %s", time_slot)
-                        return
-                    if slot_i not in (1, 2, 3, 4):
-                        _LOGGER.error("Invalid time_slot (must be 1-4): %s", time_slot)
-                        return
-                else:
-                    slot_i = 1
-
-                # Back-compat: if old field "slot" is provided and clearing, treat it as clear_slot selector.
-                if clear_slot_sel is None and call.data.get("slot") is not None and clear_requested:
-                    clear_slot_sel = call.data.get("slot")
-
-                if on_time:
-                    patch[f"timeOn{slot_i}"] = on_time
-                if off_time:
-                    patch[f"timeOff{slot_i}"] = off_time
-
-                if time_speed is not None:
-                    time_speed = str(time_speed).lower()
-                    if time_speed not in FAN_SPEED_MAP:
-                        _LOGGER.error("Invalid time_speed: %s", time_speed)
-                        return
-                    patch[f"timeSpeed{slot_i}"] = FAN_SPEED_MAP[time_speed]
-
-                # If the user asked to clear the slot, make sure that wins even if
-                # the service UI sent other fields (it often retains prior values).
-                if clear_requested:
-                    if clear_slot_sel is not None:
-                        try:
-                            clear_i = int(clear_slot_sel)
-                        except (TypeError, ValueError):
-                            _LOGGER.error("Invalid clear_slot value: %s", clear_slot_sel)
-                            return
-                        # Accept:
-                        # - New behavior: 2-4 are direct API slots
-                        # - Legacy behavior: 1-3 map to API slots 2-4
-                        if clear_i in (2, 3, 4):
-                            clear_slot_i = clear_i
-                        elif clear_i in (1, 2, 3):
-                            clear_slot_i = clear_i + 1
-                        else:
-                            _LOGGER.error("Invalid clear_slot (must be 2-4; legacy 1-3 accepted): %s", clear_slot_sel)
-                            return
+                        raise ServiceValidationError("Invalid clear slot")
+                    # Accept:
+                    # - New behavior: 2-4 are direct API slots
+                    # - Legacy behavior: 1-3 map to API slots 2-4
+                    if clear_i in (2, 3, 4):
+                        clear_slot_i = clear_i
+                    elif clear_i in (1, 2, 3):
+                        clear_slot_i = clear_i + 1
                     else:
-                        clear_slot_i = 2
+                        raise ServiceValidationError("Invalid clear slot")
+                else:
+                    clear_slot_i = 2
 
-                    patch[f"timeOn{clear_slot_i}"] = "00:00"
-                    patch[f"timeOff{clear_slot_i}"] = "00:00"
-                    # Reset speed as well to avoid Omlet treating the slot as configured.
-                    patch[f"timeSpeed{clear_slot_i}"] = 100
-                    _LOGGER.debug("Clearing time slot %s (API slot %s)", clear_slot_sel, clear_slot_i)
+                patch[f"timeOn{clear_slot_i}"] = "00:00"
+                patch[f"timeOff{clear_slot_i}"] = "00:00"
+                # Reset speed as well to avoid Omlet treating the slot as configured.
+                patch[f"timeSpeed{clear_slot_i}"] = 100
+                _LOGGER.debug("Clearing time slot %s (API slot %s)", clear_slot_sel, clear_slot_i)
 
-            # Thermostatic mode (API mode="temperature"): optional temp on/off + speed.
-            if mode == "temperature":
-                if call.data.get("temp_on") is not None:
-                    api_val = TemperatureConverter.convert(
-                        float(call.data["temp_on"]),
-                        hass.config.units.temperature_unit,
-                        UnitOfTemperature.CELSIUS,
-                    )
-                    patch["tempOn"] = int(round(api_val))
-                if call.data.get("temp_off") is not None:
-                    api_val = TemperatureConverter.convert(
-                        float(call.data["temp_off"]),
-                        hass.config.units.temperature_unit,
-                        UnitOfTemperature.CELSIUS,
-                    )
-                    patch["tempOff"] = int(round(api_val))
-                thermo_speed = call.data.get("thermostatic_speed")
-                if thermo_speed is not None:
-                    thermo_speed = str(thermo_speed).lower()
-                    if thermo_speed not in FAN_SPEED_MAP:
-                        _LOGGER.error("Invalid thermostatic_speed: %s", thermo_speed)
-                        return
-                    patch["tempSpeed"] = FAN_SPEED_MAP[thermo_speed]
+        # Thermostatic mode (API mode="temperature"): optional temp on/off + speed.
+        if mode == "temperature":
+            if call.data.get("temp_on") is not None:
+                api_val = TemperatureConverter.convert(
+                    float(call.data["temp_on"]),
+                    hass.config.units.temperature_unit,
+                    UnitOfTemperature.CELSIUS,
+                )
+                patch["tempOn"] = int(round(api_val))
+            if call.data.get("temp_off") is not None:
+                api_val = TemperatureConverter.convert(
+                    float(call.data["temp_off"]),
+                    hass.config.units.temperature_unit,
+                    UnitOfTemperature.CELSIUS,
+                )
+                patch["tempOff"] = int(round(api_val))
+            thermo_speed = call.data.get("thermostatic_speed")
+            if thermo_speed is not None:
+                thermo_speed = str(thermo_speed).lower()
+                if thermo_speed not in FAN_SPEED_MAP:
+                    raise ServiceValidationError("Invalid thermostatic speed")
+                patch["tempSpeed"] = FAN_SPEED_MAP[thermo_speed]
 
-            apply_immediately = _bool_with_default(call.data.get("apply_immediately"), True)
-            for coord, ids in targets:
-                for device_id in ids:
-                    await _fan_patch_and_refresh(
-                        hass,
-                        coord,
-                        device_id,
-                        patch,
-                        apply_immediately=apply_immediately,
-                    )
-        except Exception as err:
-            _LOGGER.error("Failed to set fan mode: %s", err)
+        apply_immediately = _bool_with_default(call.data.get("apply_immediately"), True)
+
+        async def update(coord, device_id):
+            await apply_fan_settings(coord, device_id, patch, apply_immediately)
+
+        await _run_commands(call, "set_fan_mode", update, fan_refresh=True)
 
     # Register all services (idempotent)
-    _register(SERVICE_OPEN_DOOR, handle_open_door)
-    _register(SERVICE_CLOSE_DOOR, handle_close_door)
+    _register(SERVICE_OPEN_DOOR, handle_door_action)
+    _register(SERVICE_CLOSE_DOOR, handle_door_action)
     _register(SERVICE_RESTART_DEVICE, handle_restart_device)
     _register(SERVICE_UPDATE_OVERNIGHT_SLEEP, handle_update_overnight_sleep)
     _register(SERVICE_UPDATE_DOOR_SCHEDULE, handle_update_door_schedule)
     _register(SERVICE_UPDATE_FEEDER_SCHEDULE, handle_update_feeder_schedule)
     _register(SERVICE_SHOW_WEBHOOK_URL, handle_show_webhook_url)
     _register("regenerate_webhook_id", handle_regenerate_webhook_id)
-    _register("turn_fan_on", handle_turn_fan_on)
-    _register("turn_fan_off", handle_turn_fan_off)
+    _register("turn_fan_on", handle_fan_action)
+    _register("turn_fan_off", handle_fan_action)
     _register("set_fan_mode", handle_set_fan_mode)
     domain_bucket["_services_registered"] = True
 

@@ -6,6 +6,8 @@ from homeassistant.components.fan import FanEntity, FanEntityFeature
 from homeassistant.components import persistent_notification as pn
 from homeassistant.util import dt as dt_util
 
+from .commands import device_command
+from .fan_helpers import send_fan_action
 from .const import DOMAIN
 from .entity import OmletEntity, build_entity_unique_id, should_add_entity
 from .const import CONF_ENABLE_WEBHOOKS
@@ -160,29 +162,6 @@ class OmletFan(OmletEntity, FanEntity):
         if preset == "boost" and self._has_boost():
             await self._execute_action(self._ACTION_BOOST)
         else:
-            # If the device is in temperature (thermostatic) or time mode, "turn on"
-            # can behave unexpectedly (mode may immediately take over). For predictable
-            # manual control from the HA fan entity, switch to manual first.
-            mode = (self._fan_config().get("mode") or "").lower()
-            if mode in {"temperature", "time"} and getattr(self, "hass", None):
-                friendly = "Thermostatic" if mode == "temperature" else "Time"
-                pn.async_create(
-                    self.hass,
-                    (
-                        f"Fan is configured for {friendly} mode. Home Assistant will switch to "
-                        "Manual for direct control when turning the fan on."
-                    ),
-                    title="Omlet Smart Coop: Fan Mode Changed",
-                )
-            if mode and mode != "manual":
-                try:
-                    await self.coordinator.api_client.patch_device_configuration(
-                        self.current_device_id, {"fan": {"mode": "manual"}}
-                    )
-                    # Give the device a brief moment to apply the mode switch before actioning "on".
-                    await asyncio.sleep(0.5)
-                except Exception as err:
-                    _LOGGER.debug("Failed to switch fan mode to manual before turning on: %r", err)
             await self._execute_action(self._ACTION_ON)
         self._set_optimistic(True)
         await self.coordinator.async_request_refresh()
@@ -191,26 +170,6 @@ class OmletFan(OmletEntity, FanEntity):
     async def async_turn_off(self, **kwargs) -> None:
         """Turn the fan off."""
         _ = kwargs
-        # In temperature (thermostatic) or time mode the device may immediately re-enable
-        # the fan. To make "turn off" behave predictably, exit non-manual modes first.
-        mode = (self._fan_config().get("mode") or "").lower()
-        if mode and mode != "manual":
-            try:
-                await self.coordinator.api_client.patch_device_configuration(
-                    self.current_device_id, {"fan": {"mode": "manual"}}
-                )
-                if getattr(self, "hass", None):
-                    friendly = "Thermostatic" if mode == "temperature" else "Time" if mode == "time" else mode
-                    pn.async_create(
-                        self.hass,
-                        (
-                            f"Fan was running in {friendly} mode. Home Assistant turned the fan off and "
-                            "switched mode to Manual so it won't automatically restart."
-                        ),
-                        title="Omlet Smart Coop: Fan Mode Changed",
-                    )
-            except Exception as err:
-                _LOGGER.debug("Failed to switch fan mode to manual before turning off: %r", err)
         await self._execute_action(self._ACTION_OFF)
         self._set_optimistic(False)
         await self.coordinator.async_request_refresh()
@@ -233,16 +192,21 @@ class OmletFan(OmletEntity, FanEntity):
         return self._find_action(self._ACTION_OFF) is not None
 
     async def _execute_action(self, action: str) -> None:
-        """Execute an action on the fan."""
-        action_data = self._find_action(action)
-        if not action_data:
-            _LOGGER.warning(
-                "Action %s missing in device actions for fan %s; falling back to direct action endpoint",
-                action,
-                self.device_id,
+        device_id = self.current_device_id
+        action_data = self._find_action(action) or {}
+        url = action_data.get("url") or f"device/{device_id}/action/{action}"
+        mode = (self._fan_config().get("mode") or "").lower()
+        manual = action != self._ACTION_BOOST and mode not in {"", "manual"}
+        command = "boost" if action == self._ACTION_BOOST else f"turn_fan_{action}"
+        with device_command(self.coordinator, device_id, command):
+            await send_fan_action(
+                self.coordinator, device_id, url,
+                force_manual=manual, delay=0.5 if action == self._ACTION_ON else 0,
             )
-            await self.coordinator.api_client.execute_action(
-                f"device/{self.device_id}/action/{action}"
+        if manual and getattr(self, "hass", None):
+            friendly = {"temperature": "Thermostatic", "time": "Time"}.get(mode, mode)
+            pn.async_create(
+                self.hass,
+                f"Home Assistant switched the fan from {friendly} to Manual to turn it {action}.",
+                title="Omlet Smart Coop: Fan Mode Changed",
             )
-            return
-        await self.coordinator.api_client.execute_action(action_data["url"])

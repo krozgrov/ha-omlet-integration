@@ -7,11 +7,10 @@ fan-related logic consistent across fan/select/time/number/services platforms.
 from __future__ import annotations
 
 import asyncio
-import logging
 from datetime import time as dt_time
 from typing import Any, Iterable
 
-_LOGGER = logging.getLogger(__name__)
+from .commands import COMMAND_ERRORS, device_command
 
 # Observed Omlet manual speed values.
 FAN_SPEED_MAP: dict[str, int] = {"low": 60, "medium": 80, "high": 100}
@@ -100,17 +99,32 @@ async def patch_fan_config_and_refresh(
     followup_delays: Iterable[float] = (1.5, 5.0),
 ) -> None:
     """Patch fan configuration; optionally cycle off/on; refresh + follow-ups."""
-    await coordinator.api_client.patch_device_configuration(device_id, {"fan": fan_patch})
-
-    if cycle_if_on:
-        device_data = coordinator.data.get(device_id, {}) or {}
-        if fan_is_running(device_data):
-            try:
-                await cycle_fan_off_on(coordinator, device_id)
-            except Exception as err:
-                _LOGGER.debug("Failed to cycle fan for %s: %r", device_id, err)
+    with device_command(coordinator, device_id, "update_fan_settings"):
+        await apply_fan_settings(coordinator, device_id, fan_patch, cycle_if_on)
 
     await coordinator.async_request_refresh()
     schedule_followup_refresh(getattr(coordinator, "hass", None) or hass, coordinator, followup_delays)
 
 
+async def apply_fan_settings(coordinator, device_id, fan_patch, cycle_if_on):
+    """Apply settings and cycle a running fan when requested."""
+    await coordinator.api_client.patch_device_configuration(device_id, {"fan": fan_patch})
+    if cycle_if_on and fan_is_running(coordinator.data.get(device_id) or {}):
+        await cycle_fan_off_on(coordinator, device_id)
+
+async def send_fan_action(coordinator, device_id, url, *, force_manual, delay):
+    """Still attempt the switch if the preliminary manual-mode request fails."""
+    client = coordinator.api_client
+    mode_error = None
+    if force_manual:
+        try:
+            await client.patch_device_configuration(device_id, {"fan": {"mode": "manual"}})
+        except COMMAND_ERRORS as err:
+            mode_error = err
+        else:
+            if delay:
+                await asyncio.sleep(delay)
+    await client.execute_action(url)
+    if mode_error:
+        with device_command(coordinator, device_id, "set_manual_mode"):
+            raise mode_error

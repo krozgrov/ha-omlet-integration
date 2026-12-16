@@ -8,6 +8,7 @@ DOMAIN = "omlet_smart_coop"
 # Supported platforms
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
+    Platform.EVENT,
     Platform.COVER,
     Platform.LIGHT,
     Platform.FAN,

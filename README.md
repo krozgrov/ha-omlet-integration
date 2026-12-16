@@ -166,6 +166,32 @@ The integration is in the default catalog. You do not need to add a custom repos
 
 ---
 
+## Command failure notifications
+
+Each device has a **Command failed** event entity. Its state records the time of the last failed command. The attributes include `action`, `error_type`, `message`, and `http_status` when available. A successful command leaves the last failure visible.
+
+To receive alerts, create a separate automation with a state trigger on **Command failed**. Watch the timestamp so repeated errors of the same type trigger the automation. This example creates a Home Assistant notification. Replace the example entity ID with yours.
+
+```yaml
+alias: Omlet command failed
+triggers:
+  - trigger: state
+    entity_id: event.hen_house_command_failed
+    not_from: unavailable
+    not_to:
+      - unavailable
+      - unknown
+actions:
+  - action: persistent_notification.create
+    data:
+      title: Omlet command failed
+      message: "{{ trigger.to_state.attributes.message }}"
+```
+
+A timeout leaves the command outcome uncertain. Keep any automation that checks whether the door actually reached its intended position. Routine polling failures do not trigger this event.
+
+---
+
 # **API Details**
 
 This integration uses the official [Omlet API](https://smart.omlet.com/developers/api#/).

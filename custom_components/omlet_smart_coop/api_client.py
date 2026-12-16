@@ -104,9 +104,6 @@ class OmletApiClient:
                     )
                     return None
                 return await response.json()
-        except ClientError as err:
-            _LOGGER.error("Error executing action %s: %s", action_url, err)
-            raise
         finally:
             if self._session is None and 'session' in locals():
                 await session.close()
@@ -155,9 +152,6 @@ class OmletApiClient:
                 )
                 return response_data
 
-        except ClientError as err:
-            _LOGGER.error("Error patching device configuration: %s", err)
-            raise
         finally:
             if self._session is None and 'session' in locals():
                 await session.close()
@@ -183,9 +177,6 @@ class OmletApiClient:
             ) as response:
                 response.raise_for_status()
                 return await response.json()
-        except ClientError as err:
-            _LOGGER.error("Error fetching device configuration: %s", err)
-            raise
         finally:
             if self._session is None and 'session' in locals():
                 await session.close()

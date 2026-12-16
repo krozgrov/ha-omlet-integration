@@ -131,25 +131,6 @@ class OmletDoorCover(OmletEntity, CoverEntity):
         await self._execute_action("close")
         await self.coordinator.async_request_refresh()
 
-    async def _execute_action(self, action):
-        """Execute an action on the device.
-
-        Args:
-            action: The action to execute (open/close)
-        """
-        device_data = self._device_data
-        action = (action or "").lower()
-        action_url = next(
-            (
-                a["url"]
-                for a in device_data["actions"]
-                if (a.get("actionValue") or "").lower() == action
-            ),
-            None,
-        )
-        if action_url:
-            await self.coordinator.api_client.execute_action(action_url)
-
 
 class OmletFeederCover(OmletEntity, CoverEntity):
     """Representation of a cover for the Omlet feeder."""
@@ -198,18 +179,3 @@ class OmletFeederCover(OmletEntity, CoverEntity):
         """Close the cover."""
         await self._execute_action("close")
         await self.coordinator.async_request_refresh()
-
-    async def _execute_action(self, action):
-        """Execute an action on the device."""
-        device_data = self._device_data
-        action = (action or "").lower()
-        action_url = next(
-            (
-                a.get("url")
-                for a in device_data.get("actions", []) or []
-                if (a.get("actionValue") or "").lower() == action
-            ),
-            None,
-        )
-        if action_url:
-            await self.coordinator.api_client.execute_action(action_url)

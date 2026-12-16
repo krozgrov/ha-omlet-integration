@@ -51,6 +51,19 @@
     }
   },
   "entity": {
+    "event": {
+      "command_failed": {
+        "name": "Command failed",
+        "state_attributes": {
+          "event_type": {
+            "name": "Event type",
+            "state": {
+              "command_failed": "Command failed"
+            }
+          }
+        }
+      }
+    },
     "cover": {
       "door": {
         "name": "Door"

@@ -7,6 +7,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 from homeassistant.helpers.entity import EntityCategory
 
+from .commands import device_command
 from .const import DOMAIN
 from .entity import OmletEntity, build_entity_unique_id, should_add_entity
 from .fan_helpers import iter_fan_devices, parse_hhmm, format_hhmm
@@ -74,10 +75,11 @@ class _OmletFanTimeBase(OmletEntity, TimeEntity):
         return parse_hhmm(self._fan_cfg().get(self._CFG_KEY))
 
     async def async_set_value(self, value: dt_time) -> None:
-        await self.coordinator.api_client.patch_device_configuration(
-            self.current_device_id,
-            {"fan": {self._CFG_KEY: format_hhmm(value)}},
-        )
+        with device_command(self.coordinator, self.current_device_id, "update_fan_settings"):
+            await self.coordinator.api_client.patch_device_configuration(
+                self.current_device_id,
+                {"fan": {self._CFG_KEY: format_hhmm(value)}},
+            )
         await self.coordinator.async_request_refresh()
 
     async def async_added_to_hass(self) -> None:

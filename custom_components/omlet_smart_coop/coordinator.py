@@ -66,6 +66,7 @@ class OmletDataCoordinator(DataUpdateCoordinator):
         self.api_client = OmletApiClient(api_key, hass)
         self.devices: Dict[str, Any] = {}
         self.config_entry = config_entry
+        self.command_failure_listeners: set[Callable[[str, dict], None]] = set()
         self.validation = ValidationConfig()
         self._unsub_refresh = None
 

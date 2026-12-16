@@ -6,6 +6,7 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util.unit_conversion import TemperatureConverter
 
+from .commands import device_command
 from .const import DOMAIN
 from .entity import OmletEntity, build_entity_unique_id, should_add_entity
 from .fan_helpers import iter_fan_devices
@@ -94,10 +95,11 @@ class _OmletFanNumberBase(OmletEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         api_val = TemperatureConverter.convert(value, self._display_unit, self._api_unit)
-        await self.coordinator.api_client.patch_device_configuration(
-            self.current_device_id,
-            {"fan": {self._CFG_KEY: int(round(api_val))}},
-        )
+        with device_command(self.coordinator, self.current_device_id, "update_fan_settings"):
+            await self.coordinator.api_client.patch_device_configuration(
+                self.current_device_id,
+                {"fan": {self._CFG_KEY: int(round(api_val))}},
+            )
         await self.coordinator.async_request_refresh()
 
 
