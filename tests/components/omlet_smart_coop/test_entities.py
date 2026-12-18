@@ -21,7 +21,8 @@ async def test_entity_setup_registers_device_and_entities(
     assert light_entity_id is not None
 
     dev_reg = dr.async_get(hass)
-    device = dev_reg.async_get_device(identifiers={(DOMAIN, "SERIAL_DOOR_1")})
+    device = dev_reg.async_get(ent_reg.async_get(cover_entity_id).device_id)
+    assert (DOMAIN, "SERIAL_DOOR_1") in device.identifiers
     assert device is not None
     assert device.manufacturer == "Omlet"
 

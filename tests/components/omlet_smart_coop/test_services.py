@@ -5,7 +5,7 @@ from datetime import time
 import pytest
 from custom_components.omlet_smart_coop.const import DOMAIN
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 
 @pytest.fixture
@@ -18,8 +18,8 @@ def invoke(hass, devices):
 
 async def test_commands(hass, invoke, devices, api):
     execute, _ = api
-    door = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "SERIAL_DOOR_1")})
-    await invoke("open_door", device_id=door.id)
+    door = er.async_get(hass).async_get(devices["cover", "SERIAL_DOOR_1_door"])
+    await invoke("open_door", device_id=door.device_id)
     execute.assert_awaited_with("device/door-1/action/open")
     await invoke("close_door", entity_id=devices["cover", "SERIAL_DOOR_1_door"])
     execute.assert_awaited_with("device/door-1/action/close")
@@ -29,7 +29,7 @@ async def test_commands(hass, invoke, devices, api):
         await invoke("open_door", name="Missing")
     execute.side_effect = TimeoutError
     with pytest.raises(HomeAssistantError, match="timed out"):
-        await invoke("open_door", device_id=door.id)
+        await invoke("open_door", device_id=door.device_id)
     event = hass.states.get(devices["event", "SERIAL_DOOR_1_command_failed"])
     assert event.attributes["error_type"] == "timeout"
 

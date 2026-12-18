@@ -47,8 +47,12 @@ async def test_device_diagnostics(hass, devices, config_entry):
     )
     from homeassistant.helpers import device_registry as dr
 
-    device = dr.async_get(hass).async_get_device(
-        identifiers={(DOMAIN, "SERIAL_DOOR_1")}
+    device = next(
+        item
+        for item in dr.async_entries_for_config_entry(
+            dr.async_get(hass), config_entry.entry_id
+        )
+        if (DOMAIN, "SERIAL_DOOR_1") in item.identifiers
     )
     # Older registry entries may only know the serial, not the current device ID.
     device = dr.async_get(hass).async_update_device(
