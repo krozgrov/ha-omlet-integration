@@ -18,6 +18,14 @@ If you find this integration useful, consider supporting development:
 
 ---
 
+## 2026.12.18 – Device availability and polling
+
+- Doors and feeders now show as unavailable when Omlet stops reporting them. Other devices continue to update.
+- Home Assistant uses the polling interval you chose during setup until you change it in the integration options.
+- Device registry lookups during migration stay within the current Omlet account.
+
+---
+
 ## 2026.12.17 – Command failure notifications
 
 - Each Omlet device now has a **Command failed** event entity. Use it to [send a notification](#command-failure-notifications) when a command fails, even if the same error happens twice.
