@@ -18,6 +18,16 @@ If you find this integration useful, consider supporting development:
 
 ---
 
+## 2026.12.17 – Command failure notifications
+
+- Each Omlet device now has a **Command failed** event entity. Use it to [send a notification](#command-failure-notifications) when a command fails, even if the same error happens twice.
+- Home Assistant shows the failed action and reason in the dashboard or automation trace, including the HTTP status when available.
+- When you target multiple devices, Omlet Smart Coop tries each one before reporting failures.
+
+Thanks to [@ckoehler](https://github.com/ckoehler) for requesting this in [#9](https://github.com/krozgrov/ha-omlet-integration/issues/9).
+
+---
+
 ## 2026.12.14 – Webhook acknowledgments
 
 - The receiver returns an empty HTTP 200 even when it ignores a delivery. Only valid requests schedule a refresh.
