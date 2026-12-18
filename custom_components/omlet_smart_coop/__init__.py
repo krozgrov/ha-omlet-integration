@@ -98,12 +98,19 @@ async def _async_migrate_serial_unique_ids(
     dev_reg = dr.async_get(hass)
     config_entries = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
 
+    # Identifiers are unique within a config entry, not across accounts.
+    devices_by_identifier = {
+        identifier: device
+        for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+        for identifier in device.identifiers
+    }
+
     for device_id, device_data in (coordinator.data or {}).items():
         serial = normalize_device_serial(device_data.get("deviceSerial"))
         if not serial:
             continue
 
-        ha_device = dev_reg.async_get_device(identifiers={(DOMAIN, serial)})
+        ha_device = devices_by_identifier.get((DOMAIN, serial))
         if ha_device is None:
             _LOGGER.debug(
                 "Skip serial unique_id migration for device %s; no HA device found for serial %s",
@@ -453,7 +460,8 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
     # Extract the new polling interval from options
     disable_polling = entry.options.get(CONF_DISABLE_POLLING, False)
     new_interval = None if disable_polling else entry.options.get(
-        CONF_POLLING_INTERVAL, CONF_DEFAULT_POLLING_INTERVAL
+        CONF_POLLING_INTERVAL,
+        entry.data.get(CONF_POLLING_INTERVAL, CONF_DEFAULT_POLLING_INTERVAL),
     )
 
     # Update the coordinator with the new polling interval

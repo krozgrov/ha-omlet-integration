@@ -4,7 +4,13 @@ from typing import Dict, Any, Set, List, Callable
 from dataclasses import dataclass, field
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from .api_client import OmletApiClient
-from .const import MIN_POLLING_INTERVAL, MAX_POLLING_INTERVAL, CONF_DISABLE_POLLING
+from .const import (
+    CONF_DEFAULT_POLLING_INTERVAL,
+    CONF_DISABLE_POLLING,
+    CONF_POLLING_INTERVAL,
+    MAX_POLLING_INTERVAL,
+    MIN_POLLING_INTERVAL,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,7 +81,12 @@ class OmletDataCoordinator(DataUpdateCoordinator):
             refresh_interval = None
         else:
             refresh_interval = self._validate_polling_interval(
-                config_entry.options.get("polling_interval", 300)
+                config_entry.options.get(
+                    CONF_POLLING_INTERVAL,
+                    config_entry.data.get(
+                        CONF_POLLING_INTERVAL, CONF_DEFAULT_POLLING_INTERVAL
+                    ),
+                )
             )
 
         super().__init__(
