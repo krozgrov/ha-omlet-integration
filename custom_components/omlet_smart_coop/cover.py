@@ -83,10 +83,8 @@ class OmletDoorCover(OmletEntity, CoverEntity):
         Returns:
             bool: True if available, False otherwise
         """
-        device_data = self._device_data
-        state = device_data["state"]["door"]["state"]
-        # Only unavailable during "stopping"
-        return state != "stopping"
+        state = self._device_data.get("state", {}).get("door", {}).get("state")
+        return super().available and bool(state) and state != "stopping"
 
     @property
     def is_opening(self):
@@ -95,8 +93,7 @@ class OmletDoorCover(OmletEntity, CoverEntity):
         Returns:
             bool: True if opening, False otherwise
         """
-        device_data = self._device_data
-        state = device_data["state"]["door"]["state"]
+        state = self._device_data.get("state", {}).get("door", {}).get("state")
         return state == "openpending"
 
     @property
@@ -106,8 +103,7 @@ class OmletDoorCover(OmletEntity, CoverEntity):
         Returns:
             bool: True if closing, False otherwise
         """
-        device_data = self._device_data
-        state = device_data["state"]["door"]["state"]
+        state = self._device_data.get("state", {}).get("door", {}).get("state")
         return state == "closepending"
 
     @property
@@ -117,8 +113,7 @@ class OmletDoorCover(OmletEntity, CoverEntity):
         Returns:
             bool: True if closed, False otherwise
         """
-        device_data = self._device_data
-        state = device_data["state"]["door"]["state"]
+        state = self._device_data.get("state", {}).get("door", {}).get("state")
         return state == "closed"
 
     async def async_open_cover(self, **kwargs):
@@ -147,7 +142,7 @@ class OmletFeederCover(OmletEntity, CoverEntity):
         """Return if entity is available."""
         device_data = self._device_data
         state = ((device_data.get("state") or {}).get("feeder") or {}).get("state", "")
-        return str(state).lower() != "stopping"
+        return super().available and bool(state) and str(state).lower() != "stopping"
 
     @property
     def is_opening(self):

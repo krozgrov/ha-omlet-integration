@@ -453,7 +453,8 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
     # Extract the new polling interval from options
     disable_polling = entry.options.get(CONF_DISABLE_POLLING, False)
     new_interval = None if disable_polling else entry.options.get(
-        CONF_POLLING_INTERVAL, CONF_DEFAULT_POLLING_INTERVAL
+        CONF_POLLING_INTERVAL,
+        entry.data.get(CONF_POLLING_INTERVAL, CONF_DEFAULT_POLLING_INTERVAL),
     )
 
     # Update the coordinator with the new polling interval

@@ -1,0 +1,3 @@
+# Includes Home Assistant and its matching pytest plugins.
+pytest-homeassistant-custom-component==0.13.375
+pytest-cov
